@@ -402,16 +402,26 @@ def off_others(m, others, poses, loaded=True):
     return next((e / 100 for e in range(20) if not all(c.free(q, e / 100) for c in checkers for q in poses)), 0.20)
 
 
+def test_a_place_another_pallet_stands_in_is_not_gone_to():
+    """Codex 2027-01-02: it was left out of the map, the LiDAR sees none of it, and the truck was sent into it."""
+    fp, m, start, goal = goto.grown(FP, LOADED), room(h=7.0), (0.0, -2.4, 0.0), (3.3, -0.65, 0.0)
+    there = [goal[0] + 1.42 - 0.1475, goal[1], 0.0, 0.295, 0.455]  # where the one on the forks would come down
+    out = m.round_pallets([there], start, goal, FP, LOADED, PLANNER.clearance_m)
+    assert len(out.pallets) == 1 and out.pallets[0].width_m == pytest.approx(0.455 + 2 * goto.PALLET_PAD_M)
+    s = goto.snap_goal(out, fp, PLANNER, start, goal[:2], goal[2], clearance_m=PLANNER.clearance_m, near=True)
+    assert s.pose is not None and s.reason == "moved" and off_others(out, [there], [s.pose]) >= 0.09
+
+
 def test_the_way_goes_round_the_other_pallets_but_to_a_place_beside_one():
     """The company's scattered pallets (HIL 2027-01-02): put down side by side 20 cm apart, the next one's way led over the last."""
     fp, m = goto.grown(FP, LOADED), room(h=7.0)
     others = [[4.75, y, 0.0, 0.295, 0.455] for y in (-1.95, -1.3)]  # the next place: between them and the middle of the room
     start, goal = (0.0, -2.4, 0.0), (3.3, -0.65, 0.0)
-    out = m.round_pallets(others, [start, goal], FP, LOADED, PLANNER.clearance_m)
+    out = m.round_pallets(others, start, goal, FP, LOADED, PLANNER.clearance_m)
     s = goto.snap_goal(out, fp, PLANNER, start, goal[:2], goal[2], clearance_m=PLANNER.clearance_m, near=True)
     assert s.plan is not None and math.dist(s.pose[:2], goal[:2]) < 0.06
     assert off_others(m, others, s.plan.poses) >= 0.10
-    assert m.round_pallets([], [start], FP, LOADED, 0.1) is m and not isinstance(m.grid(), goto.WithPallets)
+    assert m.round_pallets([], start, None, FP, LOADED, 0.1) is m and not isinstance(m.grid(), goto.WithPallets)
     first, last = out.pallets  # kept off as ever, and by what is left beside the place
     assert first.width_m == pytest.approx(0.455 + 2 * goto.PALLET_PAD_M) and first.width_m > last.width_m > 0.455 - 0.24
 
@@ -419,7 +429,7 @@ def test_the_way_goes_round_the_other_pallets_but_to_a_place_beside_one():
 def test_one_the_truck_is_taken_to_stand_on_holds_it_no_more():
     """A mark that much off: no way would begin there."""
     m, here = room(), (0.0, 0.0, 0.0)
-    assert not m.round_pallets([[0.4, 0.0, 0.0, 0.295, 0.455]], [here], FP, None, 0.1).pallets
+    assert not m.round_pallets([[0.4, 0.0, 0.0, 0.295, 0.455]], here, None, FP, None, 0.1).pallets
     assert goto.parts_of(FP, None, 0.455)[1].half_width_m < 0.2 < goto.parts_of(FP, LOADED, 0.455)[1].half_width_m
 
 
@@ -433,7 +443,7 @@ def test_out_from_between_others_and_in_between_them_straight(side, to_it):
     others = [[3.1475, k * (0.455 + 0.07), 0.0, 0.295, 0.455] for k in (-1, 1)]
     bay, away = (3.0 - 1.015, 0.0, 0.0), (1.6, side * 1.9, side * math.pi / 2)
     start, goal = (away, bay) if to_it else (bay, away)
-    near, whole = (m.round_pallets(others, at, FP, LOADED, clear, 0.05).grid() for at in ([start, goal], []))
+    near, whole = (m.round_pallets(others, *at, FP, LOADED, clear, 0.05).grid() for at in ((start, goal), (None, None)))
     cfg = dataclasses.replace(PLANNER, clearance_m=clear)
 
     def way(search):

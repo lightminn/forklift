@@ -211,7 +211,7 @@ def straight_on(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, confi
 def by_straights(start: Pose2D, goal: Pose2D, obstacles, footprints, bounds, configs, *, occupancy=None, deadline=None, barred=()) -> ha.PlanResult:
     """Straight out of where the truck stands and straight into its place by the first of ``footprints`` and ``configs``, as between a
     trailer's walls, and between the two as ever by the second. A third is the truck's own width, for the way out where the first has none: a map
-    draws a wall up to a cell nearer than it is, and where the truck stands beside one it does; straight out it comes no nearer."""
+    draws a wall up to a cell nearer than it is, and the truck stands beside one where it does; out it comes to the drawn one by no more."""
     tight, usual, *own = (ha.make_checker(obstacles, f, bounds, occupancy) for f in footprints)
     margin = ha.sweep_margin_m(configs[1].clearance_m, STEP_M, usual.radius_m, configs[1].curvature_limit_inv_m)
 

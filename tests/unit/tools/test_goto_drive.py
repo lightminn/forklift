@@ -1298,6 +1298,10 @@ def test_what_is_left_of_a_way_begins_where_the_truck_stands():
     assert got.length_m == pytest.approx(3.03 - 0.57, abs=0.05) and got.poses[-1] == pytest.approx(plan.poses[-1])
     back = gd.rest_of(plan, 1.0, (1.0, 0.0, 0.0))  # at the cusp: on in the next gear
     assert back.directions[0] == -1 and len(back.poses) == 101
+    again = gd.rest_of(dataclasses.replace(plan, poses=plan.poses * [1, 0, 1]), 0.90, (0.94, 0.0, 0.0))  # back by the line it came: on to the cusp first
+    assert again.directions[0] == 1 and len(again.poses) == 104
+    for q in (got, back):  # as the drive's tracker takes it
+        assert q.directions[0] == q.directions[1] and q.curvatures_inv_m[0] == q.curvatures_inv_m[1]
 
 
 @pytest.mark.parametrize("done, pose", [(0.5, (0.55, 0.07, 0.0)), (0.5, (0.55, 0.0, math.radians(4.0))), (0.5, (1.2, 0.0, 0.0)), (2.95, (0.95, 0.3, 0.0))],

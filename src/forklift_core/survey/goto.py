@@ -170,20 +170,23 @@ class DriveMap:
         here = (u >= -f.rear_m - more) & (u <= f.front_m + more) & (np.abs(v) <= f.half_width_m + more)
         return replace(out, data=np.where(here, self.data, out.data))
 
-    def round_pallets(self, boxes, poses, footprint: Footprint, outline, clear_m: float, pad_m: float = PALLET_PAD_M) -> DriveMap:
+    def round_pallets(self, boxes, here, to, footprint: Footprint, outline, clear_m: float, pad_m: float = PALLET_PAD_M) -> DriveMap:
         """This map with the other pallets on the floor ([x, y, yaw, depth, width], the map frame) to go round, by the truck's own shape (``parts_of``).
-        ``poses``: where the truck stands and where it is to: one nearer to it there is kept off by no more than leaves it that place, so a
-        pallet may be picked up from between others and put down beside them."""
+        ``here``, ``to``: where the truck stands and where it is to (None: no matter): one nearer to it there is kept off by no more than leaves it
+        that place, so a pallet may be picked up from between others and put down beside them. One that stands where it is to keeps all its room:
+        another place is found beside it. Only one the truck itself stands in is none."""
         if not boxes:
             return self
         parts, kept = parts_of(footprint, outline, max(b[4] for b in boxes)), []
         for x, y, yaw, depth, width in boxes:
-            for pad in np.arange(pad_m, -PALLET_OVER_M - 1e-9, -0.01):
-                one = Rectangle(x, y, depth + 2 * float(pad), width + 2 * float(pad), yaw)
+            def room(one, *poses):
                 near = [FootprintCollisionChecker([one], p, Bounds(-1e6, 1e6, -1e6, 1e6)) for p in parts]
-                if all(c.free(tuple(pose), clear_m + PALLET_ROOM_M) for c in near for pose in poses):
-                    kept.append(one)
-                    break
+                return all(c.free(tuple(pose), clear_m + PALLET_ROOM_M) for c in near for pose in poses if pose is not None)
+
+            pads = [float(pad) for pad in np.arange(pad_m, -PALLET_OVER_M - 1e-9, -0.01)]
+            sizes = [Rectangle(x, y, depth + 2 * pad, width + 2 * pad, yaw) for pad in pads]
+            one = next((q for q in sizes if room(q, here, to)), None) or next((q for q in sizes if room(q, here)), None)
+            kept += [] if one is None else [one]
         return replace(self, pallets=tuple(kept), parts=parts)
 
     def bounds(self) -> Bounds:

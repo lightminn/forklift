@@ -742,14 +742,15 @@ def rest_of(plan, done_m: float, pose):
     here = np.flatnonzero((along >= done_m - 1e-6) & (along <= done_m + REST_PAST_M) & (along <= along[-1] - REST_LEAST_M))
     if not len(here):
         return None
-    apart = np.hypot(poses[here, 0] - pose[0], poses[here, 1] - pose[1])
-    k = int(here[apart.argmin()])
-    if apart.min() > REST_OFF_M or abs(math.remainder(pose[2] - poses[k][2], 2 * math.pi)) > REST_OFF_RAD:
-        return None
-    gears = np.array(plan.directions[k:])
-    gears[0] = gears[1]  # into its first place there is no way
-    return dataclasses.replace(plan, poses=poses[k:], directions=gears, curvatures_inv_m=np.asarray(plan.curvatures_inv_m)[k:],
-                               length_m=float(along[-1] - along[k]))
+    gear = np.asarray(plan.directions)[here]
+    for run in np.split(here, np.flatnonzero(np.diff(gear)) + 1):  # back over the line it came by, the gear it was in: no part is left out
+        apart = np.hypot(poses[run, 0] - pose[0], poses[run, 1] - pose[1])
+        k = int(run[apart.argmin()])
+        if apart.min() <= REST_OFF_M and abs(math.remainder(pose[2] - poses[k][2], 2 * math.pi)) <= REST_OFF_RAD:
+            gears, bends = np.array(plan.directions[k:]), np.array(plan.curvatures_inv_m[k:])
+            gears[0], bends[0] = gears[1], bends[1]  # into its first place there is no way
+            return dataclasses.replace(plan, poses=poses[k:], directions=gears, curvatures_inv_m=bends, length_m=float(along[-1] - along[k]))
+    return None
 
 
 def planner_for(planner, goal: dict):
@@ -1778,8 +1779,8 @@ class GotoClient:
             stands = None if pose is None else (pose, outline_for(self.G, self.footprint, goal), planner_for(self.planner, goal).clearance_m)
             dmap = dmap.avoiding(goal["avoid"], pad_m, stands=stands)
         if goal.get("others"):
-            to = [] if goal.get("yaw") is None or goal.get("goal") is None else [(*goal["goal"], goal["yaw"])]
-            dmap = dmap.round_pallets(goal["others"], [] if whole else [*([] if pose is None else [pose]), *to], self.footprint, goal.get("outline"),
+            to = None if whole or goal.get("yaw") is None or goal.get("goal") is None else (*goal["goal"], goal["yaw"])
+            dmap = dmap.round_pallets(goal["others"], None if whole else pose, to, self.footprint, goal.get("outline"),
                                       planner_for(self.planner, goal).clearance_m, min(pad_m, self.G.PALLET_PAD_M))
         drawn = self.platforms()
         if not drawn:
@@ -2332,7 +2333,7 @@ class GotoClient:
                         fix_sent = fix_tried = fix_out
             if nudge is not None and leg_end == "arrived" or out is not None and leg_end in ("arrived", "at_goal"):
                 leg_end = "look"  # its own end, not the goal's
-            looked_from = (plan, to, float(driver.best)) if leg_end == "look" and nudge is None and out is None else None
+            looked_from = (plan, to, float(driver.best)) if leg_end == "look" and nudge is None and out is None and driver.best > 0.0 else None
             rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best), "out": out, "rest": rest,
                                 "short_move": None if nudge is None else list(nudge[1]),
                                 "events": driver.events[-6:], "last_command": held,
