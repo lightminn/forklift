@@ -335,9 +335,44 @@ class SplitChecker:
         return part.free(shifted, margin_m)
 
 
+@dataclass(frozen=True)
+class WithPallets:
+    """A grid, and low things beside it (pallets on the floor) that the truck is judged against by its own ``parts``, each as wide as it is:
+    its outline is one rectangle as wide as the body to the end of the load, and would meet what stands 5 cm beside a pallet on the forks.
+    To all else it is the grid."""
+
+    grid: OccupancyGrid
+    pallets: tuple  # Rectangle
+    parts: tuple  # Footprint
+
+    def __getattr__(self, name):
+        if name.startswith("__") or name == "grid":
+            raise AttributeError(name)
+        return getattr(self.grid, name)
+
+
+_NOTHING = OccupancyGrid(0.0, 0.0, 1.0, np.zeros((1, 1), bool))
+
+
+class PartsChecker:
+    """``WithPallets``'s: the outline on the grid, and each part off the pallets."""
+
+    def __init__(self, obstacles, with_pallets: WithPallets, footprint: Footprint, bounds: Bounds):
+        self.whole = make_checker(obstacles, footprint, bounds, with_pallets.grid)
+        self.parts = [make_checker(with_pallets.pallets, part, bounds, _NOTHING) for part in with_pallets.parts]
+        self.footprint, self.bounds, self.radius_m = footprint, bounds, self.whole.radius_m
+        if hasattr(self.whole, "arc_free"):
+            self.arc_free = lambda *motion: self.whole.arc_free(*motion) and all(p.arc_free(*motion) for p in self.parts)
+
+    def free(self, pose: Sequence[float], margin_m: float = 0.0) -> bool:
+        return self.whole.free(pose, margin_m) and all(p.free(pose, margin_m) for p in self.parts)
+
+
 def make_checker(obstacles: Sequence[Rectangle], footprint: Footprint, bounds: Bounds, occupancy):
     if occupancy is None:
         return FootprintCollisionChecker(obstacles, footprint, bounds)
+    if isinstance(occupancy, WithPallets):
+        return PartsChecker(obstacles, occupancy, footprint, bounds)
     if isinstance(occupancy, SplitOccupancy):
         return SplitChecker(obstacles, occupancy, footprint, bounds)
     return (CompiledChecker if kernels.route_search() == "compiled" else CompositeChecker)(obstacles, occupancy, footprint, bounds)

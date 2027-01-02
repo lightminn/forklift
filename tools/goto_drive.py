@@ -1704,18 +1704,27 @@ class GotoClient:
         return [[*(float(v) for v in p["pose"]), *(float(p[k]) for k in ("depth_m", "width_m", "surface_m")),
                  () if p.get("kept_off") else tuple(p.get("unseen", ())), p.get("measured") is True] for p in got]
 
-    def nearer_for(self, goal: dict, pose):
+    def nearer_for(self, goal: dict, pose, **more):
         """``way_search``'s, of an aisle's goal."""
         from forklift_core.survey.goto import NARROW_TURN_M
 
         if goal.get("narrow", 0.0) < NARROW_TURN_M:
             return ()
-        return [(clear, self.map_for(goal, pose, pad).grid()) for clear, pad in NARROW_LESS]
+        return [(clear, self.map_for(goal, pose, pad, **more).grid()) for clear, pad in NARROW_LESS]
 
-    def map_for(self, goal: dict, pose=None, pad_m: float | None = None):
+    def search_for(self, goal: dict, pose, nearer: bool = True):
+        """``way_search`` for this goal from ``pose``; close between other pallets on the floor straight out and straight in.
+        ``nearer`` False: not with an aisle's lesser rooms."""
+        from forklift_core.planning.spot_turn import out_and_in
+
+        if not goal.get("others"):
+            return way_search(goal, self.nearer_for(goal, pose) if nearer else ())
+        return out_and_in(way_search(goal, self.nearer_for(goal, pose, whole=True) if nearer else ()), self.map_for(goal, pose, whole=True).grid())
+
+    def map_for(self, goal: dict, pose=None, pad_m: float | None = None, whole: bool = False):
         """The map this goal is planned on from ``pose``: the survey's, with the goal's own boxes and the platforms to go round.
         ``pad_m``: ``NARROW_LESS``'s, its walls thinned. Past a side nobody saw a platform may go on (platform_scan.UNSEEN_M): no
-        way leads there, but where the truck itself stands."""
+        way leads there, but where the truck itself stands. ``whole``: all the room round the other pallets (``others``), however near the truck is."""
         from types import SimpleNamespace
 
         from forklift_core.survey.goto import NARROW_TURN_M
@@ -1729,8 +1738,8 @@ class GotoClient:
             dmap = dmap.avoiding(goal["avoid"], pad_m, stands=stands)
         if goal.get("others"):
             to = [] if goal.get("yaw") is None or goal.get("goal") is None else [(*goal["goal"], goal["yaw"])]
-            dmap = dmap.round_pallets(goal["others"], [*([] if pose is None else [pose]), *to], outline_for(self.G, self.footprint, goal),
-                                      planner_for(self.planner, goal).clearance_m)
+            dmap = dmap.round_pallets(goal["others"], [] if whole else [*([] if pose is None else [pose]), *to], self.footprint, goal.get("outline"),
+                                      planner_for(self.planner, goal).clearance_m, min(pad_m, self.G.PALLET_PAD_M))
         drawn = self.platforms()
         if not drawn:
             return dmap
@@ -1767,7 +1776,7 @@ class GotoClient:
                                     planner, pose, tuple(at), heading, clearance_m=planner.clearance_m,
                                     back_m=float(goal.get("back_m") or 0.0),
                                     line_m=float(goal.get("line_m") or 0.0),
-                                    plan=way_search(goal, self.nearer_for(goal, pose)),
+                                    plan=self.search_for(goal, pose),
                                     near=bool(goal.get("outline")), **{**more, **over})  # the load's own place: as near as it goes
 
         whole = more.get("budget_s")  # turned to the walls it leaves a quarter of the time for the place as marked, for where it has no way
@@ -2065,8 +2074,8 @@ class GotoClient:
             out = None if shut_in else self.go_out  # this leg's end: out to where the map is seen, before the goal
             aim = target if out is None else out
             grid = self.map_for(goal, pose).grid()  # with the platforms as they are drawn now
-            search = way_search(goal, self.nearer_for(goal, pose))
-            search = search if full_bend() else self.G.bend_to_spare(search, way_search(goal))
+            search = self.search_for(goal, pose)
+            search = search if full_bend() else self.G.bend_to_spare(search, self.search_for(goal, pose, nearer=False))
             nudge, late, again = None, False, False  # again: a way held here before, driven once more
             for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in (*costs, None)]:
                 if cost is None:  # with the bars: run out of time, once more with twice the time before they are forgotten

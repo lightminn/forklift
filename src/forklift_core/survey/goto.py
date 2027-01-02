@@ -14,8 +14,8 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from forklift_core.localization.slam_map import dilated
-from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
-from forklift_core.planning.grid_collision import OccupancyGrid, make_checker
+from forklift_core.planning.geometry import Bounds, Footprint, FootprintCollisionChecker, Pose2D, Rectangle
+from forklift_core.planning.grid_collision import OccupancyGrid, WithPallets, make_checker
 from forklift_core.planning.hybrid_astar import (
     _through_bar,
     PlannerConfig,
@@ -43,6 +43,8 @@ REACH_WEIGHT = 0.25  # the candidates' order: moved + this x the free-space rout
 SNAP_SPACING_M = 0.3  # candidates closer than this (and 0.3 rad) to one already planned are not planned again
 AVOID_PAD_M = 0.25  # m a marked pallet is planned larger by: a person's mark on the map, 0.2-0.3 m off (plan B route D7)
 PALLET_PAD_M = 0.10  # m the others on the floor are: put down up to 9 cm off (HIL 2027-01-02), and in a rack or a row with no more room than that
+PALLET_ROOM_M, PALLET_OVER_M = 0.03, 0.12  # the truck stands this much freer of one than the clearance, or no motion begins there nor is the spot taken; by so much smaller one may be taken for it
+BLADES_M, BLADES_HALF_M, LOAD_ASIDE_M = 0.346, 0.13, 0.02  # the blades' length and their outer edges off the middle; how far aside a load lies on them
 AVOID_LESS_M = 0.02  # in steps of so much less, for one the truck stands nearer to than that
 SNAP_COMPARE = 4  # a plain click: headings planned before the best path that changes gears is taken
 SNAP_GEAR_M = 1.0  # a gear change as this much driving: the truck stands and steers for it
@@ -65,6 +67,8 @@ class DriveMap:
     zone: tuple
     map_id: str = ""
     erased: np.ndarray | None = None
+    pallets: tuple = ()  # low things to go round by the truck's parts (``round_pallets``)
+    parts: tuple = ()
 
     def __post_init__(self):
         d = np.array(self.data)  # its own, and closed: what is read from it once (the permit's sums) stays true
@@ -108,7 +112,8 @@ class DriveMap:
         cy = self.origin[1] + (np.arange(h) + 0.5) * r
         x0, x1, y0, y1 = (float(v) for v in self.zone)
         outside = (cy[:, None] < y0) | (cy[:, None] > y1) | (cx[None, :] < x0) | (cx[None, :] > x1)
-        return OccupancyGrid(float(self.origin[0]), float(self.origin[1]), r, (blocked | outside).T.copy())
+        grid = OccupancyGrid(float(self.origin[0]), float(self.origin[1]), r, (blocked | outside).T.copy())
+        return WithPallets(grid, self.pallets, self.parts) if self.pallets else grid
 
     def avoiding(self, boxes, pad_m: float, *, stands=None) -> DriveMap:
         """This map with ``boxes`` ([x, y, yaw, length, width], map frame) blocked too, larger by ``pad_m`` on every side:
@@ -155,19 +160,8 @@ class DriveMap:
         ``pose`` covers now, ``clear_m`` more on every side, stays as it was: one drawn over or close beside it is driven
         away from, not a start with no way."""
         out = self.avoiding([p[:5] for p in platforms], PLATFORM_PAD_M)
-        return out if out is self or pose is None else self._left(out, pose, footprint, clear_m)
-
-    def round_pallets(self, boxes, poses, footprint: Footprint, clear_m: float) -> DriveMap:
-        """This map with the other pallets on the floor ([x, y, yaw, depth, width], the map frame) blocked too. ``poses``: where the
-        truck stands and where it is to: what it covers there stays as it was, as ``round_platforms`` leaves it, so one may be
-        picked up from between others and put down beside them."""
-        out = self.avoiding(boxes, PALLET_PAD_M)
-        for pose in () if out is self else poses:
-            out = self._left(out, pose, footprint, clear_m)
-        return out
-
-    def _left(self, out: DriveMap, pose, footprint: Footprint, clear_m: float) -> DriveMap:
-        """``out``, but as this map has it where the truck at ``pose`` is, ``clear_m`` more on every side."""
+        if out is self or pose is None:
+            return out
         f, r, x, y, yaw = footprint, float(self.resolution_m), *pose
         cx = self.origin[0] + (np.arange(self.data.shape[1]) + 0.5) * r - x
         cy = self.origin[1] + (np.arange(self.data.shape[0])[:, None] + 0.5) * r - y
@@ -175,6 +169,22 @@ class DriveMap:
         u, v = cx * c + cy * s, cy * c - cx * s
         here = (u >= -f.rear_m - more) & (u <= f.front_m + more) & (np.abs(v) <= f.half_width_m + more)
         return replace(out, data=np.where(here, self.data, out.data))
+
+    def round_pallets(self, boxes, poses, footprint: Footprint, outline, clear_m: float, pad_m: float = PALLET_PAD_M) -> DriveMap:
+        """This map with the other pallets on the floor ([x, y, yaw, depth, width], the map frame) to go round, by the truck's own shape (``parts_of``).
+        ``poses``: where the truck stands and where it is to: one nearer to it there is kept off by no more than leaves it that place, so a
+        pallet may be picked up from between others and put down beside them."""
+        if not boxes:
+            return self
+        parts, kept = parts_of(footprint, outline, max(b[4] for b in boxes)), []
+        for x, y, yaw, depth, width in boxes:
+            for pad in np.arange(pad_m, -PALLET_OVER_M - 1e-9, -0.01):
+                one = Rectangle(x, y, depth + 2 * float(pad), width + 2 * float(pad), yaw)
+                near = [FootprintCollisionChecker([one], p, Bounds(-1e6, 1e6, -1e6, 1e6)) for p in parts]
+                if all(c.free(tuple(pose), clear_m + PALLET_ROOM_M) for c in near for pose in poses):
+                    kept.append(one)
+                    break
+        return replace(self, pallets=tuple(kept), parts=parts)
 
     def bounds(self) -> Bounds:
         x0, x1, y0, y1 = (float(v) for v in self.zone)
@@ -278,6 +288,14 @@ def grown(footprint: Footprint, outline) -> Footprint:
         return footprint
     return Footprint(max(footprint.front_m, float(outline[0])), max(footprint.rear_m, float(outline[1])),
                      max(footprint.half_width_m, float(outline[2])))
+
+
+def parts_of(footprint: Footprint, outline, width_m: float) -> tuple:
+    """The truck as it meets low things on the floor: its body back to front, and before it the blades, or with an ``outline`` the pallet on
+    them, ``width_m`` wide."""
+    front = footprint.front_m if outline is None else float(outline[0])
+    half = BLADES_HALF_M if outline is None else width_m / 2 + LOAD_ASIDE_M
+    return Footprint(footprint.front_m - BLADES_M, footprint.rear_m, footprint.half_width_m), Footprint(front, 0.0, half)
 
 
 def near_blocked(occ: np.ndarray, radius_cells: float) -> np.ndarray:

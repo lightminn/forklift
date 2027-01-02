@@ -1191,6 +1191,7 @@ def _drive_client(monkeypatch, errors, motor=None):
 
     def plan(start, goal, *a, **k):
         c.grids.append(k["occupancy"].occupied)
+        c.pallets.append(getattr(k["occupancy"], "pallets", ()))
         c.outlines.append(a[1] if len(a) > 1 else None)
         x = np.linspace(start.x_m, goal.x_m + 0.5, 20)  # past the goal and on, as the HIL's
         return SimpleNamespace(success=True, status="ok", length_m=float(np.ptp(x)), directions=np.ones(20),
@@ -1246,14 +1247,14 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.p = SimpleNamespace(closed_code=None, client_id="c", lease_id="l", teleop=teleop, request=request, arm_gen=1)
     c.args = SimpleNamespace(plan_s=5.0, cruise_mps=0.2, stall_s=30.0, look_m=9.0, look_deg=180.0)
     c.G, c.planner, c.track_k, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None
-    c.dmap, c.grids = G.DriveMap(np.zeros((40, 60), np.int8), (-1.0, -1.0, 0.0), 0.05, (-1.0, 2.0, -1.0, 1.0)), []
+    c.dmap, c.grids, c.pallets = G.DriveMap(np.zeros((40, 60), np.int8), (-1.0, -1.0, 0.0), 0.05, (-1.0, 2.0, -1.0, 1.0)), [], []
     c.bounds = c.dmap.bounds()  # the compiled search, left on by another test of the same process, reads them
     c.outlines = []
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": [], "looks": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.behind_m = lambda: 1.25
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
-    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "room_for", "nearer_for", "look_again", "live_stood",
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "room_for", "nearer_for", "search_for", "look_again", "live_stood",
                  "corrected_m", "look_low", "keep_place", "drove_here", "saw", "goes_on"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
@@ -1318,9 +1319,9 @@ def test_every_plan_goes_round_the_other_pallets_too(monkeypatch):
     from forklift_core.planning.geometry import Footprint
 
     c, at = _drive_client(monkeypatch, [0.5, 0.0])
-    c.footprint, c.planner.clearance_m = Footprint(0.1, 0.1, 0.1), 0.0
-    _go(c, 1.0, others=[[1.0, 0.6, 0.0, 0.3, 0.4]])
-    assert len(c.grids) >= 2 and all(g[40, 32] and not g[10, 20] for g in c.grids)
+    c.footprint, c.planner.clearance_m = Footprint(0.5, 0.1, 0.1), 0.0
+    _go(c, 1.0, others=[[1.0, 0.9, 0.0, 0.3, 0.4]])
+    assert len(c.pallets) >= 2 and all([(p.x_m, p.y_m) for p in on] == [(1.0, 0.9)] and on[0].width_m > 0.4 for on in c.pallets)
 
 
 @pytest.mark.parametrize("more, truck_x, blocked_to", [
@@ -1845,7 +1846,7 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
         return fn()
 
     c.off_loop, c.map_for = off_loop, lambda goal, pose=None, pad_m=None: gd.GotoClient.map_for(c, goal, pose, pad_m)
-    c.nearer_for = lambda goal, pose: gd.GotoClient.nearer_for(c, goal, pose)
+    c.nearer_for, c.search_for = (lambda *a, _n=n, **k: getattr(gd.GotoClient, _n)(c, *a, **k) for n in ("nearer_for", "search_for"))
     snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw, **carried}))
     assert (snap["length_m"], snap["free_m"]) == (asked_m, said)
     assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 and not carried else [yaw])
@@ -1893,7 +1894,7 @@ def test_the_way_to_a_pallet_between_walls_ends_along_them(monkeypatch, tmp_path
     async def off_loop(fn):
         return fn()
 
-    c.off_loop, c.map_for, c.nearer_for = off_loop, lambda *a: None, lambda *a: ()
+    c.off_loop, c.map_for, c.search_for = off_loop, lambda *a: None, lambda goal, *a, **k: gd.way_search(goal)
     box = [face[0] + 0.1475 * math.cos(w), face[1] + 0.1475 * math.sin(w), w, 0.295, 0.455]
     ask = {"goal_id": "g1", "goal": [face[0] - 2.0 * math.cos(w), face[1] - 2.0 * math.sin(w)], "yaw": w, "narrow": 0.005, "avoid": [box], **goal}
     if goal.get("aside"):  # a spot not on the pallet's middle line keeps its own distance from it

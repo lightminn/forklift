@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 
 from forklift_core import kernels
-from forklift_core.planning import Bounds, Footprint, PlannerConfig, Pose2D, Rectangle
+from forklift_core.planning import Bounds, Footprint, FootprintCollisionChecker, PlannerConfig, Pose2D, Rectangle
 from forklift_core.planning import hybrid_astar as ha
-from forklift_core.planning.grid_collision import CompositeChecker, make_checker, rasterize
+from forklift_core.planning.grid_collision import CompositeChecker, WithPallets, make_checker, rasterize
 
 pytest.importorskip("numba")
 UNLOADED = Footprint(1.29, 0.17, 0.36)
@@ -107,3 +107,26 @@ def test_with_the_jit_off_the_python_check_stays(compiled, monkeypatch):
 
 def test_the_kernel_is_one_that_is_compiled_before_a_run():
     assert "planning/arc_numba.py" in kernels.NUMBA_MODULES
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_the_trucks_parts_are_judged_off_the_pallets_and_its_outline_off_the_rest(compiled, seed):
+    """``WithPallets``: free where the outline is on the grid and each part is off the pallets; a motion judged compiled and not alike."""
+    grid, pallets, rng = world(seed, cells=3, boxes=6)
+    whole, parts = Footprint(1.42, 0.17, 0.36), (Footprint(0.944, 0.17, 0.36), Footprint(1.42, 0.0, 0.2475))
+    low = WithPallets(grid, tuple(pallets), parts)
+    assert low.resolution_m == grid.resolution_m and low.occupied is grid.occupied and not hasattr(low, "body")
+    fast = make_checker((), whole, BOUNDS, low)
+    alone = [CompositeChecker((), grid, whole, BOUNDS), *(FootprintCollisionChecker(pallets, p, BOUNDS) for p in parts)]
+    kernels.set_mode("reference")
+    slow = make_checker((), whole, BOUNDS, low)
+    assert hasattr(fast, "arc_free") and not hasattr(slow, "arc_free")
+    config, seen = PlannerConfig(curvature_limit_inv_m=0.3), set()
+    for _ in range(600):
+        pose = (*rng.uniform(-2.5, 2.5, 2), rng.uniform(-math.pi, math.pi))
+        want = all(c.free(pose, 0.05) for c in alone)
+        assert fast.free(pose, 0.05) == slow.free(pose, 0.05) == want
+        asked = (pose, float(rng.uniform(0.02, 0.8)), int(rng.choice([1, -1])), float(rng.uniform(-0.3, 0.3)))
+        assert ha._sample_arc(*asked, slow, config) == ha._sample_arc(*asked, fast, config), asked  # noqa: SLF001
+        seen.add(want)
+    assert seen == {True, False}

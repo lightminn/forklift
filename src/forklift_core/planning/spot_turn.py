@@ -260,6 +260,40 @@ def by_straights(start: Pose2D, goal: Pose2D, obstacles, footprints, bounds, con
     return ha._failure("no_path")
 
 
+OUT_ON_M, OUT_ROOM_M, OUT_SHARE = (0.0, 0.10, 0.25), 0.01, 0.7  # so far past where the truck is clear of them first, by so much more than the clearance; of the time
+
+
+def out_and_in(between, clear):
+    """``between`` (``plan_hybrid_astar``'s form) for a truck that stands, or is to stand, with what it carries close between others of the kind:
+    straight back out first and straight in last, as far as it is nearer to them than it need be elsewhere (``clear``, ``occupancy`` with all
+    the room round each), and the way between on ``clear``. Where the truck is not so near, or there is no such way: as ever, by ``occupancy``."""
+    def plan(start, goal, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), **kw):
+        kw = {**kw, "barred": barred} if barred else kw
+        near, free = (ha.make_checker(obstacles, footprint, bounds, g) for g in (occupancy, clear))
+
+        def ways(pose, driven):
+            at = (pose.x_m, pose.y_m, ha._wrap(pose.yaw_rad))
+            if free.free(at, config.clearance_m):
+                return [[at]]
+            line = straight_in(at, near, config, barred=barred, driven=driven)
+            ok = [free.free(p, config.clearance_m + OUT_ROOM_M) for p in line]
+            ends = {min(ok.index(True) + round(m / STEP_M), len(line) - 1) for m in OUT_ON_M} if any(ok) else ()
+            return [line[:n + 1] for n in sorted(ends) if ok[n]]
+
+        outs, intos = ways(start, -1), ways(goal, 1)
+        pairs = sorted(((o, i) for o in outs for i in intos), key=lambda p: len(p[0]) + len(p[1]))
+        for n, (out, into) in enumerate(pairs):
+            now = time.monotonic()
+            until = None if deadline is None else now + OUT_SHARE * (deadline - now) * max(0.4, 1 / (len(pairs) - n))
+            got = between(Pose2D(*out[-1]), Pose2D(*into[-1]), obstacles, footprint, bounds, config, occupancy=clear, deadline=until, **kw)
+            if got.success:
+                first, last = ([(way, -1, 0.0)] if len(way) > 1 else [] for way in (out, into))
+                return joined(out[0], first, got, last) if first or last else got
+        return between(start, goal, obstacles, footprint, bounds, config, occupancy=occupancy, deadline=deadline, **kw)
+
+    return plan
+
+
 def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), more=None) -> ha.PlanResult:
     """``plan_hybrid_astar``, and where it finds nothing in a short time ``lined_up`` and ``plan``; then the usual search again, in the
     rest. ``more``: (share of the time, s at most) the usual search has once more where the joins by one curve have none, before the longer joins."""
