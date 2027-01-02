@@ -67,8 +67,10 @@ DOUBT_S = 5.0  # between the looks for a truck that may not be where it is drawn
 ROLLED_M = 1.0
 HAND_M = 0.05  # wheel path with the truck disarmed that says somebody pushed it: more than a stop's last roll
 # the place the wheels carried is kept without an accepted match when this much of the look lies on the walls there: the
-# truck's room had 0.87-0.91 at the truth and 0.61-0.66 at the places beside it (2026-12-22)
-KEPT_SHARE = 0.8
+# truck's room had 0.87-0.91 at the truth and 0.61-0.66 at the places beside it (2026-12-22). Of 287 such looks in 120 mock rooms
+# changed since their map, asked from as far off as the encoders may be, none of the 178 with 0.7 and more was 10 cm or 2 deg out, of the
+# 109 with less 4 were (docs/plans/2027-01-02-rooms-changed-since-their-map.md)
+KEPT_SHARE = 0.7
 # and with this much of it, where the encoders carried it to and the scans hold it every way: a room that changed since its map
 # was made, or its raised seats met on another step. 0.44 to 0.59 at the truth over 200 looks of 2026-12-30, refused for minutes;
 # from places as far off as the encoders may be, no look was taken elsewhere (docs/plans/2026-12-30-place-with-less-in-view.md)

@@ -174,6 +174,21 @@ def test_a_place_the_scans_fit_with_too_little_in_view_is_kept():
     assert c.matcher.driven_at_accept == pytest.approx(d["wheel"][0][4]) and c.kept_path == c.belief.path_m
 
 
+def test_such_a_place_is_kept_in_a_room_changed_since_its_map():
+    """A mock round of 2027-01-02: 0.73 of the look on the walls where the truck was, and it stood there until a person was called."""
+    c, look, d = _round("little_in_view")
+
+    def stands_there_now(r):
+        r = r.copy()
+        r[540:684] -= 0.5  # a fifth of the turn, half a metre nearer
+        return np.where(r > 0.3, r, np.nan)
+
+    assert look(1, spoil=stands_there_now) == "accepted" and c.said["look"]["kept"] == "too_little_in_view"
+    share = next(row[3] for row in c.report["goto"]["looks"][-1]["map_tried"] if row[0] == "scan")
+    assert 0.7 <= share < 0.75
+    assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+
+
 @pytest.mark.parametrize("why", ["few_on_the_walls", "far_from_the_wheels", "map_not_asked"])
 def test_it_is_refused_as_ever_where_the_place_does_not_hold(why, monkeypatch):
     c, look, _ = _round("little_in_view")
