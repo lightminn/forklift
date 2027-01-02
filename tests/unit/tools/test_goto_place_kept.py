@@ -696,6 +696,7 @@ def test_another_place_with_the_least_asked_of_the_look_speaks_against_it():
 
     c.matcher._solve = solve
     c.stood_at = (gd.compose((0.18, 0.0, 0.0), c.belief.corr), 0)
+    c.belief.path_m += gd.DROVE_LITTLE_M  # nearer, the encoders alone tell the two apart
     assert look(1, spoil=_moved_on(0.45)) == "refused" and asked
 
 
