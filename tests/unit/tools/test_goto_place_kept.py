@@ -285,6 +285,7 @@ def test_it_is_kept_however_the_look_failed_to_settle_there(reason, kept):
         return got
 
     c.look_map = look_map
+    c.belief.path_m += gd.DROVE_LITTLE_M
     assert (look(1) == "accepted") is kept
     if kept:
         assert c.said["look"]["kept"] == "too_little_in_view"
