@@ -168,9 +168,10 @@ def about(task):
 def one(task):
     """One depth frame read as the operating C reads it: (faces, the blades' height returns, the camera on its floor). A true
     fifth item of the task: also ``far``, the faces the B stage reads where C reads none (a second reading's time). A sixth: the
-    height (m) of the platform the pallet stands on, the forks raised to it."""
+    height (m) of the platform the pallet stands on, the forks raised to it. A seventh: the face (x, y, yaw) in base_link as the camera stands
+    where the pallet is taken to stand: read by itself where nothing is read with what stands beside and behind it."""
     repo, z16, scale, k, *more = task
-    far, on_m = (*more, False, 0.0)[:2]
+    far, on_m, only = (*more, *(False, 0.0, None)[len(more):])
     if _SETUP is None:
         _ready(repo)
     s = _SETUP
@@ -182,17 +183,25 @@ def one(task):
     fork = _fork(np.where(z16 == 0, np.nan, z16 * scale), k)
     shared = {}  # the second stage's reading starts from the first's floor, proposals and fits
 
-    def faces_at(stage, wide=False):
+    def faces_at(stage, wide=False, shared=shared, **alone):
         got = bd.read_frame(scene, s["spec"], stage=stage, params=s["cfg"]["params"], b_openings_through=True, crop=s["crop"],
-                            shared=shared, oversize=False)
+                            shared=shared, oversize=False, **alone)
         return got, [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons), e.deck_span_m) for e in got.entries
                      if (not e.evidence_only or wide and WIDE in e.reasons) and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
     read, faces = faces_at("C")
     on_floor, fl = shared["scene"] if s["cfg"]["params"].floor_refit else floor_refit.refit(scene)
     rot, t = np.asarray(on_floor.base_from_optical.rotation, float), np.asarray(on_floor.base_from_optical.translation_m)
     n = rot[2]  # base_link's up in the camera's axes
-    kind = [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons), e.deck_span_m) for e in read.entries
-            if e.evidence_only and not e.blocked and set(e.reasons) == KIND and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
+
+    def doubted(read):
+        return [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons), e.deck_span_m) for e in read.entries
+                if e.evidence_only and not e.blocked and set(e.reasons) == KIND and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
+
+    kind = doubted(read)
+    if only is not None and not faces and not kind:
+        by_itself, own = faces_at("C", shared={"scene": shared["scene"]}, only=only)
+        if own or doubted(by_itself):
+            read, faces, kind = by_itself, own, doubted(by_itself)
     # C reads from 0.5-0.7 m, B up to 1.5 m: not asked where C places it, the legs' depth alone in doubt (half a look's time)
     more = {"far": faces or kind or faces_at("B", wide=True)[1]} if far else {}
     return {"faces": faces, "kind": kind, **more, "low": ((bw.low_points(on_floor) if read.low is None else read.low) * 1000).round().astype(int).tolist(),
